@@ -36,6 +36,11 @@ hcm-closedhousehold hcm-inventory-selection hcm-inventory-details hcm-attendance
 hcm-campaignmanager hcm-campaign-settings hcm-admin-schemas hcm-boundary-admin hcm-dss hcm-payments
 hcm-microplanning
 hcm-workbench hcm-appconfiguration""".split()  # last line: module names used by newer UI builds
+# 11 Dec 2026: base label modules for the mobile app modules of the console build master-a5c7a91.
+# project-factory copies them to each new campaign. The demo site has them only for some campaign types.
+MODULES += ["hcm-base-%s-%s" % (m, t) for t in ("mr-dn", "bednet", "polio", "co-delivery", "oncho")
+            for m in ("attendance", "closehousehold", "communityregistration", "complaints", "hfreferral", "inventory",
+                      "permissionhandler", "registration", "stockreconciliation", "stockreports")]
 
 
 def post(url, body, headers=None, form=False):

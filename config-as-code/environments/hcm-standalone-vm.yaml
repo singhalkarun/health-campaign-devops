@@ -1,8 +1,8 @@
 global:
-   domain: hcm.internal ## Add your Domain Name "Eg: site.mydomain.com" Do not use the dummy domain
+   domain: hcm-lab.digit.org ## Add your Domain Name "Eg: site.mydomain.com" Do not use the dummy domain
    setup: fullsetup
    hosts:
-     - hcm.internal
+     - hcm-lab.digit.org
    schema:
      - demo
    gitSync:
@@ -14,7 +14,7 @@ cluster-configs:
       values: [ backbone, cert-manager, egov, es-cluster, kafka-kraft, logging, monitoring, playground, demo ]
       
     root-ingress:
-      cert-issuer: selfsigned
+      cert-issuer: letsencrypt-prod
       namespace: egov
       appRoot: console
       serviceName: console
@@ -29,10 +29,10 @@ cluster-configs:
                 db-url-no-schema: "jdbc:postgresql://postgres.backbone.svc.cluster.local:5432/healthdemo"
                 es-cluster-db-url: "jdbc:postgresql://postgres.backbone.svc.cluster.local:5432/healthdemo"   # auth-proxy runs in es-cluster
                 demo-db-url: "jdbc:postgresql://postgres.backbone.svc.cluster.local:5432/healthdemo?currentSchema=demo"
-                domain: hcm.internal ## Add your Domain Name
+                domain: hcm-lab.digit.org ## Add your Domain Name
                 redis-host: "redis.backbone.svc.cluster.local"
                 redis-downsync-host: "redis.backbone.svc.cluster.local"   # egov-localization needs it
-                egov-services-fqdn-name: https://hcm.internal/ ## Add your Domain Name
+                egov-services-fqdn-name: https://hcm-lab.digit.org/ ## Add your Domain Name
                 kibana-host: http://release-name-kibana.es-cluster:5601/
                 kibana-base-path: kibana
                 state-level-tenantid-length: "1"
@@ -60,7 +60,7 @@ cluster-configs:
                 spring-jpa-show-sql: "true"
                 timezone: "UTC"
                 tracer-errors-provideexceptionindetails: "true"
-                egov-internal-microservice-user-uuid: fa0f820c-49df-46bb-8e62-8a0ec5d9af5e   # replace with the uuid of the INTERNAL_MICROSERVICE_ROLE user in your database (README 5.1)
+                egov-internal-microservice-user-uuid: a8c7e35c-37ba-495d-98be-bf60a010b70c   # uuid of the INTERNAL_MICROSERVICE_ROLE user in YOUR database (see README)
                 db-schema-names: "demo"
                 boundary-hierarchy: "ADMIN"
 
@@ -114,7 +114,7 @@ cluster-configs:
               pdf-service: "http://pdf-service.egov:8080/"
               report: "http://report:8080/"
               user-otp: "http://user-otp:8080/"
-              minio-url: "http://minio.backbone:9000/"
+              minio-url: "https://hcm-lab.digit.org/"
               zuul: "http://zuul:8080/"
               egov-url-shortening: "http://egov-url-shortening:8080/"
               pgr-services: "http://pgr-services.egov:8080/"
@@ -166,7 +166,7 @@ workbench-ui:
   namespace: egov   # the js-injection ConfigMap template needs it
   image:
     repository: egovio/workbench-ui
-    tag: master-84d425a   # newer build, as run on eGov's public demo (Nov 2026); v2.1 env had master-9fcd8db
+    tag: master-84d425a   # matches health-demo.digit.org (Nov 2026); v2.1 env had master-9fcd8db
   custom-js-injection: |
     sub_filter.conf: "
       sub_filter  '<head>' '<head>
@@ -177,7 +177,7 @@ dashboard-ui:
   namespace: egov   # the js-injection ConfigMap template needs it
   image:
     repository: egovio/dashboard-ui
-    tag: master-0200474   # newer build, as run on eGov's public demo (Nov 2026); v2.1 env had master-88c8318
+    tag: master-0200474   # matches health-demo.digit.org (Nov 2026); v2.1 env had master-88c8318
   custom-js-injection: |
     sub_filter.conf: "
       sub_filter  '<head>' '<head>
@@ -202,10 +202,11 @@ core-ui:
   image:
     repository: egovio/core-ui
     tag: develop-548f854d1d-57
+  # 11 Dec 2026: no defer. With defer the app bundles ran first and stopped with "globalConfigs is not defined".
   custom-js-injection: |
     sub_filter.conf: "
       sub_filter  '<head>' '<head>
-      <script src=/hcm-assets/globalConfigsCoreUIDemo.js type=text/javascript defer></script>
+      <script src=/hcm-assets/globalConfigsCoreUIDemo.js type=text/javascript></script>
       ';" 
 
       
@@ -226,7 +227,7 @@ payments-ui:
   namespace: egov   # the js-injection ConfigMap template needs it
   image:
     repository: egovio/payments-ui
-    tag: master-664fab0   # newer build, as run on eGov's public demo (Nov 2026); v2.1 env had HCMPRE-1111-883b1a7
+    tag: master-664fab0   # matches health-demo.digit.org (Nov 2026); v2.1 env had HCMPRE-1111-883b1a7
   custom-js-injection: |
     sub_filter.conf: "
       sub_filter  '<head>' '<head>
@@ -237,13 +238,15 @@ console:
   namespace: egov   # the js-injection ConfigMap template needs it
   image:
     repository: egovio/console
-    tag: ondo-proxy-f806f086a2-149   # kept: newer console builds need a newer backend (My campaigns search fails against v2.1 project-factory)
+    tag: master-a5c7a91   # 11 Dec 2026: the build of health-demo. The v2.1 build ondo-proxy-f806f086a2-149 cannot complete Create campaign with project-factory nigeria-go-deep-2-97ed978.
   central-instance-name: egov
   central-instance-build: true
   central-instance-enabled: true
+  # labConsoleFixes.js: workaround for a name collision in this build (My campaigns, tab Ongoing). The file is in extra-manifests and in the ConfigMap hcm-assets.
   custom-js-injection: |
     sub_filter.conf: "
       sub_filter  '<head>' '<head>
+      <script src=/hcm-assets/labConsoleFixes.js type=text/javascript></script>
       <script src=/hcm-assets/globalConfigsConsoleDemo.js type=text/javascript defer></script>
       ';"
 
@@ -684,6 +687,39 @@ dashboard-analytics:
     repository: egovio/dashboard-analytics
     tag: analytics-es8-auth-6a40b6e
   config-schema-paths: "file:///work-dir/health-campaign-config/egov-dss-dashboards/dashboard-analytics/*.json"
+  # 10 Dec 2026: the chart default sets the Java heap (1024m) equal to the container limit (1Gi).
+  # A burst of chart queries then gets the container OOMKilled. The limit is now 2 times the heap.
+  memory_limits: "2048Mi"
+  # 10 Dec 2026: the service can start before mdms-v2 at boot and then stays dead.
+  # The liveness probe restarts it. The long delay lets a slow boot finish.
+  # The probes use the TCP port: the service has no health URL that returns 200.
+  healthChecks:
+    enabled: true
+    readinessProbe: |
+      tcpSocket:
+        port: 8080
+      initialDelaySeconds: 30
+      timeoutSeconds: 5
+      periodSeconds: 15
+      failureThreshold: 3
+    livenessProbe: |
+      tcpSocket:
+        port: 8080
+      initialDelaySeconds: 240
+      timeoutSeconds: 5
+      periodSeconds: 60
+      failureThreshold: 6
+  # 11 Dec 2026: two corrections for this service are in Elasticsearch, not in this file.
+  # Apply them again if you create the indices again.
+  # 1. Index demo-project-index-v1: Data.targetPerDay must not be 0. The transformer calculates
+  #    overallTarget / campaignDurationInDays as an integer (60 / 90 = 0). The line chart handler
+  #    (actualVsPlanned charts) then divides by 0 and its loop does not stop. The heap becomes full.
+  #    12 HOUSEHOLD documents were set to targetPerDay 1. Use targets that are not less than the
+  #    number of campaign days.
+  # 2. Index demo-project-task-index-v1: runtime field Data.gender.keyword reads
+  #    Data.additionalDetails.gender.keyword. The administeredByGender*SMC charts query
+  #    Data.gender.keyword, but transformer HDDF-1277-8d30a8e writes the gender only in
+  #    additionalDetails. Mapping body: ~/hcmtest/es-runtime-field-gender-2026-12-11.json
   initContainers:
     gitSync:
       repo: "https://github.com/egovernments/health-campaign-config"      ##### Change repo url with Your fork Repo url
@@ -754,6 +790,11 @@ gateway:
   image:
     repository: egovio/gateway
     tag: gateway-2.9.2-39e3a96
+  # 11 Dec 2026: the chart default permits 10 calls each second for each client address.
+  # The console sends 17 calls at one time when it opens a mobile app module, and some got status 429.
+  # These two keys need the lab change in helm/charts/core-services/gateway/values.yaml (backup in ~/hcm-secrets-backup).
+  redis-replenish-rate: "100"
+  redis-burst-capacity: "200"
   replicas: 1
   custom-filter-property: "false"
   tracing-enabled: "true"
@@ -776,7 +817,7 @@ nginx-ingress:
   replicas: 1
   default-backend-service: "egov/nginx"
   namespace: egov
-  cert-issuer: "selfsigned"
+  cert-issuer: "letsencrypt-prod"
   ssl-protocols: "TLSv1.2 TLSv1.3"
   ssl-ciphers: "EECDH+CHACHA20:EECDH+AES"
   ssl-ecdh-curve: "X25519:prime256v1:secp521r1:secp384r1"
@@ -814,6 +855,10 @@ zuul:
   egov-mixed-mode-endpoints-whitelist: "/pgr/seva/v1/_create,/pgr/seva/v1/_search,/pgr/seva/v1/_count,/workflow/history/v1/_search,/filestore/v1/files/id,/filestore/v1/files,/filestore/v1/files/tag,/egov-common-masters/departments/_search,/pt-property/property/propertytypes/_search,/pt-property/properties/_search,/pt-property/property/usages/_search,/egov-idgen/id/_generate,/egf-masters/financialyears/_search,/egov-common-workflows/process/_start,/egov-common-workflows/process/_search,/egov-common-workflows/tasks,/egov-common-workflows/tasks/{id}/_update,/user/_search,/billing-service/demand/_dues,/billing-service/bill/_generate,/billing-service/demand/_create,/wcms/masters/waterchargesconfig/_search,/wcms/masters/usagetypes/_search,/wcms/masters/pipesizes/_search,/wcms-connection/connection/_getbillingtypes,/wcms-connection/connection/_getconnectiontypes,/wcms/masters/sourcetypes/_search,/wcms/masters/supplytypes/_search,/wcms/masters/storagereservoirs/_search,/wcms/masters/treatmentplants/_search,/wcms/masters/documenttypes-applicationtypes/_search,/wcms/masters/donations/_search,/wcms/masters/nonmeterwaterrates/_search,/wcms-connection/connection/_create,/egov-common-masters/genders/_search,/egov-common-workflows/designations/_search,/access/v1/actions/mdms/_get,/tl-services/v1/BPAREG/_create,/tl-services/v1/BPAREG/_update,/tl-calculator/v1/BPAREG/_getbill,/property-services/property/_search,/billing-service/bill/v2/_search,/egov-location/location/v11/boundarys/_search,/pg-service/transaction/v1/_create,/collection-services/payments/_search,/pdf-service/v1/_create,/billing-service/bill/v2/_fetchbill,/pg-service/transaction/v1/_update,/ws-services/wc/_search,/sw-services/swc/_search,/edcr/rest/dcr/scrutinydetails,/edcr/rest/dcr/occomparison,/egov-pdf/download/PAYMENT/consolidatedreceipt,/collection-services/payments/PT/_search,/collection-services/payments/WS/_search,/collection-services/payments/SW/_search,/collection-services/payments/WS.ONE_TIME_FEE/_search,/collection-services/payments/SW.ONE_TIME_FEE/_search,/turn-io-adapter/_transform,/egov-user-event/v1/events/_search"
 
 egov-localization:
+  ingress:
+    # 11 Dec 2026: the console sends bursts of calls. The default 1200 per minute gave status 429.
+    annotations:
+      nginx.ingress.kubernetes.io/limit-rpm: "12000"
   image:
     repository: egovio/egov-localization
     tag: redis-localization-key-5c0a4c4
@@ -915,8 +960,8 @@ egov-hrms:
   replicas : 1
   heap: '-Xmx512m -Xms256m'
   memory_limits: 512Mi
-  employee-applink: "https://hcm.internal/employee/user/login"
-  microplanWebsiteLink: "https://hcm.internal/console/employee/user/login"
+  employee-applink: "https://hcm-lab.digit.org/employee/user/login"
+  microplanWebsiteLink: "https://hcm-lab.digit.org/console/employee/user/login"
   microplanImplementationPartner: "Console Team"
 
 
@@ -943,6 +988,9 @@ mdms-v2:
     memoryTargetPercentage: 80
   contextPath: "/mdms-v2"
   ingress:
+    # 11 Dec 2026: the console sends bursts of calls. The default 1200 per minute gave status 429.
+    annotations:
+      nginx.ingress.kubernetes.io/limit-rpm: "12000"
     context: "mdms-v2"
   healthChecks:
     livenessProbePath: "/mdms-v2/health"
@@ -1144,16 +1192,30 @@ stock:
 
 
 project-factory:
+  # 11 Dec 2026: the running deployment has DB_SSL false since 10 Nov. Without this key the chart gives true.
+  dbSsl: "false"
   initContainers:
     dbMigration:
       image:
         repository: "project-factory-db"
-        tag: master-aa57e79
+        tag: nigeria-go-deep-2-97ed978   # 10 Dec 2026: the v2.1 release build; master-aa57e79 is older than the v2.1 persister rules
   image:
     repository: egovio/project-factory
-    tag: master-aa57e79
-  central-instance-enabled: false
+    tag: nigeria-go-deep-2-97ed978   # 10 Dec 2026: the v2.1 release build; master-aa57e79 is older than the v2.1 persister rules
+  central-instance-enabled: true   # 10 Dec 2026: was false; then campaign records went to topics without the demo- prefix and were never saved
   central-instance-build: true
+  # 10 Dec 2026 LAB PATCH: one patched source file replaces the file in the image (the image compiles src at start).
+  # It fills the user role from the role columns of the user sheet; without it, campaign users fail in HRMS.
+  # The ConfigMap is in extra-manifests/project-factory-lab-patch-configmap.yaml. Apply it before this chart.
+  # Remove these two blocks when you change the image tag: the file fits only build nigeria-go-deep-2-97ed978.
+  extraVolumes: |
+    - name: lab-patch
+      configMap:
+        name: project-factory-lab-patch
+  extraVolumeMounts: |
+    - name: lab-patch
+      mountPath: /app/src/server/processFlowClasses/user-processClass.ts
+      subPath: user-processClass.ts
   namespace: egov
   heap: "-Xmx2048m -Xms512m"
   replicas: 1
@@ -1283,14 +1345,22 @@ boundary-management:
 #   egov-mdms-service-v2-endpoint-key: "/mdms-v2/v2/_search"
 
 excel-ingestion:
+  # 11 Dec 2026: same commit as project-factory. The build master-25a90a3 (Feb 2026) sends its result to
+  # project-factory without the request info, and project-factory then fails the campaign.
   image:
     repository: egovio/excel-ingestion
-    tag: master-25a90a3
+    tag: nigeria-go-deep-2-97ed978
+  # 11 Dec 2026: the chart does not give the heap value to the container. The image then starts Java with -Xmx64m,
+  # and the template generation stops with OutOfMemoryError.
+  extraEnv:
+    app: |
+      - name: JAVA_OPTS
+        value: "-Xms256m -Xmx2048m"
   initContainers:
     dbMigration:
       image:
         repository: egovio/excel-ingestion-db
-        tag: master-25a90a3
+        tag: nigeria-go-deep-2-97ed978
   egov-mdms-service-host-key: 'mdms-service-v2'
   egov-mdms-service-endpoint-key: "mdms-v2/v2/_search"
   defaultLocale: 'en_DEMO'
@@ -1318,6 +1388,13 @@ worker-registry:
     repository: egovio/worker-registry
     tag: customize-2.0-worker-registry-8fce267
   central-instance-build: true
+  # 10 Dec 2026: this build fails each worker search with a null error when no tenant mapping is set.
+  extraEnv:
+    app: |
+      - name: TENANT_STATE_LEVEL_TENANT_ID_MAPPINGS_DEMO
+        value: "demo"
+      - name: STATE_LEVEL_TENANT_ID
+        value: "demo"
   central-instance-enabled: true
   central-instance-name: egov
   heap: "-Xmx512m -Xms256m"
@@ -1354,13 +1431,83 @@ transformer:
   central-instance-name: egov
   central-instance-build: true
   central-instance-enabled: true
-  egov-boundary-hierarchy-name: "MICROPLAN"
+  egov-boundary-hierarchy-name: "ADMIN"   # 10 Dec 2026: was MICROPLAN; the campaigns on this install use the ADMIN hierarchy
   egov-mdms-service-host-key: 'mdms-service-v2'
   egov-mdms-service-endpoint-key: "/mdms-v2/v1/_search"
-  egov-localization-module-name: "hcm-boundary-MICROPLAN"
+  egov-localization-module-name: "hcm-boundary-admin"
   heap: "-Xmx512m -Xms512m"          
   memory_limits: 1024Mi
   spring-kafka-consumer-max-poll-records: 20
+  # 10 Dec 2026: this install is a central instance, so every service reads and writes Kafka topics
+  # with the tenant prefix "demo-". The chart defaults have no prefix, so the transformer got no messages
+  # and the indexer got none of its output. These overrides add the prefix on both sides.
+  state-level-tenantid: "demo"
+  expense-bill-create-health-topic: "demo-expense-bill-create-health"
+  expense-bill-detail-create-topic: "demo-expense-bill-detail-create"
+  expense-bill-detail-update-topic: "demo-expense-bill-detail-update"
+  expense-bill-report-save-topic: "demo-expense-bill-report-save"
+  expense-bill-report-update-topic: "demo-expense-bill-report-update"
+  expense-bill-update-health-topic: "demo-expense-bill-update-health"
+  save-attendance-log-topic: "demo-save-attendance-log"
+  save-facility-topic: "demo-save-facility-topic"
+  save-hfreferral-topic: "demo-save-hfreferral-topic"
+  save-household-member-topic: "demo-save-household-member-topic"
+  save-household-topic: "demo-save-household-topic"
+  save-musterroll-health-topic: "demo-save-musterroll-health"
+  save-pgr-request: "demo-save-pgr-request"
+  save-project: "demo-save-project"
+  save-project-beneficiary-topic: "demo-save-project-beneficiary-topic"
+  save-project-staff-topic: "demo-save-project-staff-topic"
+  save-project-task-topic: "demo-save-project-task-topic"
+  save-referral-topic: "demo-save-referral-topic"
+  save-service: "demo-save-service"
+  save-side-effect-topic: "demo-save-side-effect-topic"
+  save-stock-reconciliation-topic: "demo-save-stock-reconciliation-topic"
+  save-stock-topic: "demo-save-stock-topic"
+  transformer-bill-index-topic: "demo-transformer-bill-index-topic"
+  transformer-billdetail-index-topic: "demo-transformer-billdetail-index-topic"
+  transformer-billreport-index-topic: "demo-transformer-billreport-index-topic"
+  transformer-consumer-create-user-action-topic: "demo-save-user-action-project-task-topic"
+  transformer-consumer-error-tracer-topic: "demo-error-details-indexer-topic"
+  transformer-consumer-update-user-action-topic: "demo-update-user-action-project-task-topic"
+  transformer-producer-bulk-project-index-v1-topic: "demo-transformer-producer-bulk-project-index-v1-topic"
+  transformer-producer-bulk-project-staff-index-v1-topic: "demo-transformer-producer-bulk-project-staff-index-v1-topic"
+  transformer-producer-bulk-project-task-index-v1-topic: "demo-transformer-producer-bulk-project-task-index-v1-topic"
+  transformer-producer-bulk-stock-index-v1-topic: "demo-transformer-producer-bulk-stock-index-v1-topic"
+  transformer-producer-error-details-index-v1-topic: "demo-transformed-errors-topic"
+  transformer-producer-extra-transformed-checklist-index-topic: "demo-transformer-producer-extra-transformed-checklist-index-topic"
+  transformer-producer-finance-checklist-index-v1-topic: "demo-transformer-producer-finance-checklist-index-v1-topic"
+  transformer-producer-hfreferral-index-v1-topic: "demo-transformer-producer-hfreferral-index-v1-topic"
+  transformer-producer-hfreferral-service-index-topic: "demo-transformer-producer-hfreferral-service-index-topic"
+  transformer-producer-household-index-v1-topic: "demo-transformer-producer-household-index-v1-topic"
+  transformer-producer-household-member-index-v1-topic: "demo-transformer-producer-household-member-index-v1-topic"
+  transformer-producer-muster-roll-index-v1-topic: "demo-transformer-producer-muster-roll-index-v1-topic"
+  transformer-producer-project-beneficiary-index-v1-topic: "demo-transformer-producer-project-beneficiary-index-v1-topic"
+  transformer-producer-referral-index-v1-topic: "demo-transformer-producer-referral-index-v1-topic"
+  transformer-producer-service-index-v2-topic: "demo-transformer-producer-service-index-v2-topic"
+  transformer-producer-service-request-index-v1-topic: "demo-transformer-producer-service-request-index-v1-topic"
+  transformer-producer-side-effect-index-v1-topic: "demo-transformer-producer-side-effect-index-v1-topic"
+  transformer-producer-special-spraying-index-topic: "demo-transformer-producer-special-spraying-index-topic"
+  transformer-producer-stock-recon-index-v1-topic: "demo-transformer-producer-stock-recon-index-v1-topic"
+  transformer-producer-user-action-index-v1-topic: "demo-transformer-producer-user-action-index-v1-topic"
+  transformer-save-attendance-log-topic: "demo-transformer-save-attendance-log"
+  transformer-save-attendance-register-topic: "demo-transformer-save-attendance-register"
+  transformer-save-pgr-request: "demo-transformer-save-pgr-request"
+  update-attendance-log-topic: "demo-update-attendance-log"
+  update-facility-topic: "demo-update-facility-topic"
+  update-hfreferral-topic: "demo-update-hfreferral-topic"
+  update-household-member-topic: "demo-update-household-member-topic"
+  update-household-topic: "demo-update-household-topic"
+  update-musterroll-health-topic: "demo-update-musterroll-health"
+  update-pgr-request: "demo-update-pgr-request"
+  update-project: "demo-update-project"
+  update-project-beneficiary-topic: "demo-update-project-beneficiary-topic"
+  update-project-staff-topic: "demo-update-project-staff-topic"
+  update-project-task-topic: "demo-update-project-task-topic"
+  update-referral-topic: "demo-update-referral-topic"
+  update-side-effect-topic: "demo-update-side-effect-topic"
+  update-stock-reconciliation-topic: "demo-update-stock-reconciliation-topic"
+  update-stock-topic: "demo-update-stock-topic"
 
 health-attendance:
   image:
@@ -1464,6 +1611,10 @@ health-muster-roll:
   java-enable-debug: true
 
 boundary-service:
+  ingress:
+    # 11 Dec 2026: the console sends bursts of calls. The default 1200 per minute gave status 429.
+    annotations:
+      nginx.ingress.kubernetes.io/limit-rpm: "12000"
   hpa:
     enabled: false   # chart has no hpa defaults; required to render
   image:
@@ -2033,3 +2184,13 @@ resource-generator:
   project-factory: project-factory
   plan-service: plan-service
   census-service: census-service
+
+# 11 Dec 2026: the kibana chart has the host hcm-demo.digit.org. With that host, https://hcm-lab.digit.org/kibana gave 404.
+# No tls block: nginx uses the certificate of the same host from the ingresses in the namespace egov.
+kibana:
+  ingress:
+    hosts:
+      - host: hcm-lab.digit.org
+        paths:
+          - path: /kibana
+    tls: []

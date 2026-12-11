@@ -1,0 +1,27 @@
+# 11 Dec 2026: the mobile app build calls /health-project/check/bandwidth. This install routes the project service at /project.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: health-project-alias
+  namespace: egov
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /project/$2
+    nginx.ingress.kubernetes.io/use-regex: 'true'
+spec:
+  ingressClassName: nginx
+  rules:
+  - host: hcm-lab.digit.org
+    http:
+      paths:
+      - backend:
+          service:
+            name: gateway
+            port:
+              number: 8080
+        path: /health-project(/|$)(.*)
+        pathType: ImplementationSpecific
+  tls:
+  - hosts:
+    - hcm-lab.digit.org
+    secretName: hcm-lab.digit.org-tls-certs
+

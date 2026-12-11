@@ -1,0 +1,28 @@
+# 11 Dec 2026: the console build master-a5c7a91 answers 404 for /console without the last slash.
+# This ingress sends that one address to the console start page.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: console-no-slash-redirect
+  namespace: egov
+  annotations:
+    nginx.ingress.kubernetes.io/permanent-redirect: https://hcm-lab.digit.org/console/employee
+    nginx.ingress.kubernetes.io/permanent-redirect-code: "302"
+    nginx.ingress.kubernetes.io/use-regex: "true"
+spec:
+  ingressClassName: nginx
+  rules:
+  - host: hcm-lab.digit.org
+    http:
+      paths:
+      - path: /console$
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: console
+            port:
+              number: 80
+  tls:
+  - hosts:
+    - hcm-lab.digit.org
+    secretName: hcm-lab.digit.org-tls-certs

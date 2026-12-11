@@ -1,0 +1,484 @@
+apiVersion: v1
+data:
+  user-processClass.ts: "import { withUserInfo } from \"../config/models/requestInfoSchema\";\nimport
+    { getLocalizedName } from \"../utils/campaignUtils\";\nimport { SheetMap } from
+    \"../models/SheetMap\";\nimport { logger } from \"../utils/logger\";\nimport {
+    searchProjectTypeCampaignService } from \"../service/campaignManageService\";\nimport
+    { getMappingDataRelatedToCampaign, getRelatedDataWithCampaign, getRelatedDataWithUniqueIdentifiers
+    } from \"../utils/genericUtils\";\nimport { dataRowStatuses, mappingStatuses,
+    sheetDataRowStatuses, usageColumnStatus, campaignDataRowFields, userDataFields,
+    userCredentialFields, errorCodes } from \"../config/constants\";\nimport { produceModifiedMessages
+    } from \"../kafka/Producer\";\nimport config from \"../config\";\nimport { DataTransformer
+    } from \"../utils/transFormUtil\";\nimport { transformConfigs } from \"../config/transformConfigs\";\nimport
+    { httpRequest } from \"../utils/request\";\nimport { decrypt, encrypt } from \"../utils/cryptUtils\";\nimport
+    { validateResourceDetailsBeforeProcess } from \"../utils/sheetManageUtils\";\nimport
+    { WorkerData, WorkerRegistryRecord, createOrUpdateWorkers, searchWorkersByIds
+    } from \"../utils/workerRegistryUtils\";\nimport { validatePaymentFields } from
+    \"../utils/paymentValidationUtils\";\nimport { fetchExistingUsersByPhone, normalizeNameForCompare,
+    type CampaignRecord } from \"../utils/userBatchHandler\";\n\n// LAB PATCH 2026-12-10:
+    copy of reconstructMultiSelectFields from userValidation-processClass.ts\n// (upstream
+    commit 87c16cf40a). Upstream calls it only in the validation flow.\nfunction labReconstructMultiSelectFields(rows:
+    any[]): void {\n    for (const row of rows) {\n        const multiSelectParents:
+    Record<string, { index: number; value: string }[]> = {};\n        for (const key
+    of Object.keys(row)) {\n            const idx = key.indexOf(\"_MULTISELECT_\");\n
+    \           if (idx > 0) {\n                const parent = key.substring(0, idx);\n
+    \               const suffix = parseInt(key.substring(idx + \"_MULTISELECT_\".length),
+    10);\n                if (isNaN(suffix)) continue;\n                const val
+    = row[key];\n                if (val && String(val).trim()) {\n                    if
+    (!multiSelectParents[parent]) multiSelectParents[parent] = [];\n                    multiSelectParents[parent].push({
+    index: suffix, value: String(val).trim() });\n                }\n            }\n
+    \       }\n        for (const parent of Object.keys(multiSelectParents)) {\n            const
+    entries = multiSelectParents[parent];\n            if ((!row[parent] || !String(row[parent]).trim())
+    && entries.length > 0) {\n                entries.sort((a, b) => a.index - b.index);\n
+    \               row[parent] = entries.map(e => e.value).join(\",\");\n            }\n
+    \       }\n    }\n}\n\n// This will be a dynamic template class for different
+    types\nexport class TemplateClass {\n    // Static generate function\n    static
+    async process(\n        resourceDetails: any,\n        wholeSheetData: any,\n
+    \       localizationMap: Record<string, string>,\n        templateConfig: any\n
+    \   ): Promise<SheetMap> {\n        await validateResourceDetailsBeforeProcess(\"userValidation\",
+    resourceDetails, localizationMap);\n        logger.info(\"Processing file...\");\n
+    \       logger.info(`ResourceDetails: ${JSON.stringify(resourceDetails)}`);\n\n
+    \       const campaign = await this.getCampaignDetails(resourceDetails);\n\n        const
+    userSheetData : any[] = wholeSheetData[getLocalizedName(\"HCM_ADMIN_CONSOLE_USER_LIST\",
+    localizationMap)];\n        // LAB PATCH 2026-12-10: fill the multiselect parent
+    column (for example HCM_ADMIN_CONSOLE_USER_ROLE)\n        // from the _MULTISELECT_*
+    columns. Without this, the HRMS request has a role with no name.\n        labReconstructMultiSelectFields(userSheetData
+    || []);\n        const mobileKey = \"HCM_ADMIN_CONSOLE_USER_PHONE_NUMBER\";\n
+    \       const mobileNumbersInSheet = userSheetData?.map((u: any) => u?.[mobileKey]);\n\n
+    \       const existingUsersForCampaign = await getRelatedDataWithCampaign(resourceDetails?.type,
+    campaign.campaignNumber, resourceDetails?.tenantId);\n\n        const userDataWithMobileNumberButNotOfThisCampaign
+    = await this.getUserDataWithMobileNumberButNotOfThisCampaign(campaign.campaignNumber,
+    mobileNumbersInSheet, resourceDetails);\n        const newUsers = await this.extractNewUsers(userSheetData,
+    mobileKey, existingUsersForCampaign, userDataWithMobileNumberButNotOfThisCampaign,
+    campaign.campaignNumber, resourceDetails);\n        await this.persistInBatches(newUsers,
+    config.kafka.KAFKA_SAVE_SHEET_DATA_TOPIC, resourceDetails?.tenantId);\n\n        await
+    this.processBoundaryChanges(userSheetData, existingUsersForCampaign, newUsers,
+    campaign.campaignNumber, resourceDetails);\n\n        const waitTime = Math.max(5000,
+    newUsers.length * 8);\n        logger.info(`Waiting for ${waitTime} ms for persistence...`);\n
+    \       await new Promise((res) => setTimeout(res, waitTime));\n\n        await
+    this.createUserFromTableData(resourceDetails);\n\n        await this.updateWorkerRegistryForCompletedUsers(userSheetData,
+    existingUsersForCampaign, resourceDetails, localizationMap);\n\n        // Read
+    all rows then filter to completed + failed only.\n        // Pending users have
+    no encrypted UserName/Password yet — decrypting undefined would throw.\n        const
+    allCurrentUsers = await getRelatedDataWithCampaign(resourceDetails?.type, campaign.campaignNumber,
+    resourceDetails?.tenantId);\n        const processedUsers = (allCurrentUsers ||
+    []).filter(\n            (u: any) => u?.status === dataRowStatuses.completed ||
+    u?.status === dataRowStatuses.failed\n        );\n        const allData = await
+    Promise.all(processedUsers.map(async (u: any, idx: number) => {\n            logger.info(`Processing
+    item number ${idx + 1} with status ${u?.status}`);\n            const data: any
+    = u?.data;\n            if (u?.status === dataRowStatuses.failed) {\n                //
+    Preserve the failure discriminator already written by the\n                //
+    ingest/HRMS path:\n                //   sheet-validation invalid → INVALID\n                //
+    \  HRMS-create failed       → FAILED\n                // Default to FAILED for
+    legacy rows that don't carry a tag (HRMS-level failures).\n                if
+    (!data[\"#status#\"]) {\n                    data[\"#status#\"] = sheetDataRowStatuses.FAILED;\n
+    \               }\n                return data;\n            }\n            data[\"#status#\"]
+    = sheetDataRowStatuses.CREATED;\n            data[\"UserName\"] = decrypt(u?.data?.[\"UserName\"]);\n
+    \           data[\"Password\"] = decrypt(u?.data?.[\"Password\"]);\n            return
+    data;\n        }));\n        const sheetMap : SheetMap = {};\n        sheetMap[\"HCM_ADMIN_CONSOLE_USER_LIST\"]
+    = {\n            data : allData,\n            dynamicColumns: null\n        };\n
+    \       logger.info(`SheetMap generated for template of type ${resourceDetails.type}.`);\n
+    \       return sheetMap;\n    }\n\n    private static async getUserDataWithMobileNumberButNotOfThisCampaign(campaignNumber:
+    string, mobileNumbersInSheet: string[], resourceDetails: any){\n        const
+    existingUsersWithMobileNumber = await getRelatedDataWithUniqueIdentifiers(resourceDetails?.type,
+    mobileNumbersInSheet, resourceDetails?.tenantId, dataRowStatuses.completed);\n
+    \       const existingUserWithDifferentCampaign = existingUsersWithMobileNumber?.filter((u:
+    any) => u?.campaignNumber !== campaignNumber);\n        return existingUserWithDifferentCampaign;\n
+    \   }\n\n    private static async processBoundaryChanges(userSheetData: any, existingUsers:
+    any, newUsers: any, campaignNumber: string, resourceDetails: any){ \n        const
+    boundaryKey = \"HCM_ADMIN_CONSOLE_BOUNDARY_CODE_MANDATORY\";\n        const usageKey
+    = \"HCM_ADMIN_CONSOLE_USER_USAGE\";\n        const phoneKey = \"HCM_ADMIN_CONSOLE_USER_PHONE_NUMBER\";\n
+    \       const tenantId = resourceDetails?.tenantId;\n        const currentMappings
+    = await getMappingDataRelatedToCampaign(\"user\", campaignNumber, resourceDetails?.tenantId);\n\n
+    \       const existingUserMobileToDataMapping: any = {};\n        for (const user
+    of existingUsers) {\n            existingUserMobileToDataMapping[user?.data?.[phoneKey]]
+    = user;\n        }\n\n        const boundaryUniqueIdentifierToCurrentMapping:
+    any = {};\n        for (const mapping of currentMappings) {\n            boundaryUniqueIdentifierToCurrentMapping[`${mapping?.uniqueIdentifierForData}#${mapping?.boundaryCode}`]
+    = mapping;\n        }\n\n        await this.processActiveRows(boundaryKey, usageKey,
+    phoneKey, userSheetData, existingUserMobileToDataMapping, boundaryUniqueIdentifierToCurrentMapping,
+    campaignNumber, tenantId);\n        await this.processInactiveRows(boundaryKey,
+    usageKey, phoneKey, userSheetData, existingUserMobileToDataMapping, boundaryUniqueIdentifierToCurrentMapping,
+    campaignNumber, tenantId);\n    }\n\n    private static async processActiveRows(\n
+    \       boundaryKey: string,\n        usageKey: string,\n        phoneKey: string,\n
+    \       userSheetData: any[],\n        existingUserMobileToDataMapping: any,\n
+    \       boundaryUniqueIdentifierToCurrentMapping: any,\n        campaignNumber:
+    string,\n        tenantId: string\n    ) {\n        logger.info(`Processing active
+    rows for user sheet...`);\n        const newMappingRow: any[] = [];\n        const
+    demappingRows: any[] = [];\n        const usersToBeUpdated: any[] = [];\n\n        for
+    (const data of userSheetData) {\n            const phone = String(data?.[phoneKey]);\n
+    \           const sheetUsage = data?.[usageKey];\n            const existingEntry
+    = existingUserMobileToDataMapping?.[phone];\n            const existingData =
+    existingEntry?.data;\n\n            if (!phone || sheetUsage !== usageColumnStatus.active)
+    continue;\n\n            const sheetBoundaries = data?.[boundaryKey]?.split(\",\")?.map((b:
+    string) => b.trim()).filter(Boolean) || [];\n\n            if (existingData) {\n
+    \               const existingUsage = existingData?.[usageKey];\n                const
+    existingBoundaries = existingData?.[boundaryKey]?.split(\",\")?.map((b: string)
+    => b.trim()).filter(Boolean) || [];\n\n                // Case 1: Inactive ->
+    Active\n                if (existingUsage === usageColumnStatus.inactive) {\n
+    \                   for (const boundary of sheetBoundaries) {\n                        const
+    key = `${phone}#${boundary}`;\n                        if (!boundaryUniqueIdentifierToCurrentMapping?.[key])
+    {\n                            newMappingRow.push({\n                                campaignNumber,\n
+    \                               boundaryCode: boundary,\n                                type:
+    \"user\",\n                                uniqueIdentifierForData: phone,\n                                mappingId:
+    null,\n                                status: mappingStatuses.toBeMapped,\n                            });\n
+    \                       }\n                    }\n\n                    existingData[usageKey]
+    = usageColumnStatus.active;\n                    existingData[boundaryKey] = sheetBoundaries.join(\",\");\n
+    \                   usersToBeUpdated.push(existingEntry); // ✅ Push full entry\n
+    \               } else {\n                    // Case 2: Already active, update
+    boundary diffs\n                    for (const boundary of sheetBoundaries) {\n
+    \                       const key = `${phone}#${boundary}`;\n                        if
+    (!boundaryUniqueIdentifierToCurrentMapping?.[key]) {\n                            newMappingRow.push({\n
+    \                               campaignNumber,\n                                boundaryCode:
+    boundary,\n                                type: \"user\",\n                                uniqueIdentifierForData:
+    phone,\n                                mappingId: null,\n                                status:
+    mappingStatuses.toBeMapped,\n                            });\n                        }\n
+    \                   }\n\n                    for (const boundary of existingBoundaries)
+    {\n                        const key = `${phone}#${boundary}`;\n                        if
+    (!sheetBoundaries.includes(boundary) && boundaryUniqueIdentifierToCurrentMapping?.[key])
+    {\n                            demappingRows.push({\n                                campaignNumber,\n
+    \                               boundaryCode: boundary,\n                                type:
+    \"user\",\n                                uniqueIdentifierForData: phone,\n                                mappingId:
+    boundaryUniqueIdentifierToCurrentMapping?.[key]?.mappingId || null,\n                                status:
+    mappingStatuses.toBeDeMapped,\n                            });\n                        }\n
+    \                   }\n\n                    const sortedSheet = [...sheetBoundaries].sort().join(\",\");\n
+    \                   const sortedExisting = [...existingBoundaries].sort().join(\",\");\n
+    \                   if (sortedSheet !== sortedExisting) {\n                        existingData[boundaryKey]
+    = sortedSheet;\n                        existingData[usageKey] = usageColumnStatus.active;\n
+    \                       usersToBeUpdated.push(existingEntry); // ✅ Push full entry\n
+    \                   }\n                }\n            }\n            else{\n                for
+    (const boundary of sheetBoundaries) {\n                    newMappingRow.push({\n
+    \                       campaignNumber,\n                        boundaryCode:
+    boundary,\n                        type: \"user\",\n                        uniqueIdentifierForData:
+    phone,\n                        mappingId: null,\n                        status:
+    mappingStatuses.toBeMapped,\n                    });\n                }\n            }\n
+    \       }\n        let batchSize = config.user.mappingPersistBatchSize;\n        for(let
+    i = 0; i < newMappingRow.length; i += batchSize){\n            const batch = newMappingRow.slice(i,
+    i + batchSize);\n            await produceModifiedMessages({ datas: batch }, config.kafka.KAFKA_SAVE_MAPPING_DATA_TOPIC,
+    tenantId);\n        }\n        for(let i = 0; i < demappingRows.length; i += batchSize){\n
+    \           const batch = demappingRows.slice(i, i + batchSize);\n            await
+    produceModifiedMessages({ datas: batch }, config.kafka.KAFKA_UPDATE_MAPPING_DATA_TOPIC,
+    tenantId);\n        }\n        for(let i = 0; i < usersToBeUpdated.length; i +=
+    batchSize){\n            const batch = usersToBeUpdated.slice(i, i + batchSize);\n
+    \           await produceModifiedMessages({ datas: batch }, config.kafka.KAFKA_UPDATE_SHEET_DATA_TOPIC,
+    tenantId);\n        }\n        logger.info(`Done processing active rows for user
+    sheet...`);\n    }\n    \n\n    private static async processInactiveRows(\n        boundaryKey:
+    string,\n        usageKey: string,\n        phoneKey: string,\n        userSheetData:
+    any[],\n        existingUserMobileToDataMapping: any,\n        boundaryUniqueIdentifierToCurrentMapping:
+    any,\n        campaignNumber: string,\n        tenantId: string\n    ) {\n        logger.info(`Processing
+    inactive rows for user sheet...`);\n        const boundariesToBeDemappedRow: any[]
+    = [];\n        const usersToBeUpdated: any[] = [];\n\n        for (const data
+    of userSheetData) {\n            const phone = String(data?.[phoneKey]);\n            const
+    sheetUsage = data?.[usageKey];\n            const existingEntry = existingUserMobileToDataMapping?.[phone];\n
+    \           const existingData = existingEntry?.data;\n\n            if (!phone
+    || !existingData || sheetUsage !== usageColumnStatus.inactive || existingData?.[usageKey]
+    !== usageColumnStatus.active) continue;\n\n            const existingBoundaries
+    = existingData?.[boundaryKey]?.split(\",\")?.map((b: string) => b.trim()).filter(Boolean)
+    || [];\n\n            for (const boundary of existingBoundaries) {\n                const
+    key = `${phone}#${boundary}`;\n                if (boundaryUniqueIdentifierToCurrentMapping?.[key])
+    {\n                    boundariesToBeDemappedRow.push({\n                        campaignNumber,\n
+    \                       boundaryCode: boundary,\n                        type:
+    \"user\",\n                        uniqueIdentifierForData: phone,\n                        mappingId:
+    null,\n                        status: mappingStatuses.toBeDeMapped,\n                    });\n
+    \               }\n            }\n\n            // Update to inactive\n            existingData[usageKey]
+    = usageColumnStatus.inactive;\n            existingData[boundaryKey] = data?.[boundaryKey];\n
+    \           usersToBeUpdated.push(existingEntry); // ✅ Push full entry\n        }\n\n
+    \       // Send updates in batches\n        const batchSize = config.user.mappingPersistBatchSize;\n\n
+    \       for (let i = 0; i < boundariesToBeDemappedRow.length; i += batchSize)
+    {\n            const batch = boundariesToBeDemappedRow.slice(i, i + batchSize);\n
+    \           await produceModifiedMessages({ datas: batch }, config.kafka.KAFKA_UPDATE_MAPPING_DATA_TOPIC,
+    tenantId);\n        }\n\n        for (let i = 0; i < usersToBeUpdated.length;
+    i += batchSize) {\n            const batch = usersToBeUpdated.slice(i, i + batchSize);\n
+    \           await produceModifiedMessages({ datas: batch }, config.kafka.KAFKA_UPDATE_SHEET_DATA_TOPIC,
+    tenantId);\n        }\n        logger.info(`Done processing inactive rows for
+    user sheet...`);\n    }\n\n    private static async updateWorkerRegistryForCompletedUsers(\n
+    \       userSheetData: any[],\n        existingUsersForCampaign: any[],\n        resourceDetails:
+    any,\n        localizationMap: Record<string, string>\n    ): Promise<void> {\n
+    \       const WORKER_BATCH_SIZE = config.workerRegistry.updateBatchSize;\n        const
+    workerFieldKeys = [\n            \"HCM_ADMIN_CONSOLE_USER_PAYEE_PHONE_NUMBER\",\n
+    \           \"HCM_ADMIN_CONSOLE_USER_PAYMENT_PROVIDER\",\n            \"HCM_ADMIN_CONSOLE_USER_PAYEE_NAME\",\n
+    \           \"HCM_ADMIN_CONSOLE_USER_BANK_ACCOUNT\",\n            \"HCM_ADMIN_CONSOLE_USER_BANK_CODE\",\n
+    \           \"HCM_ADMIN_CONSOLE_USER_BENEFICIARY_CODE\",\n        ];\n\n        //
+    Build map: phone → completed existing campaign record.\n        // Use rawPhone
+    != null guard so String(undefined) = \"undefined\" is never inserted as a key.\n
+    \       const completedByPhone = new Map<string, any>();\n        for (const user
+    of existingUsersForCampaign) {\n            if (user?.status === dataRowStatuses.completed)
+    {\n                const rawPhone = user?.data?.[\"HCM_ADMIN_CONSOLE_USER_PHONE_NUMBER\"];\n
+    \               const phone = rawPhone != null ? String(rawPhone) : \"\";\n                if
+    (phone) completedByPhone.set(phone, user);\n            }\n        }\n\n        //
+    Find sheet rows that are completed, have a stored workerId, and carry at least
+    one worker field.\n        // Same null-safe phone conversion to avoid \"undefined\"
+    string matching.\n        // Use a plain Record instead of Map to avoid Map-iterator
+    issues with ES5 target.\n        const workerIdToSheetEntry: Record<string, {
+    row: any; existingUser: any }> = {};\n        for (const row of userSheetData)
+    {\n            const rawPhone = row?.[\"HCM_ADMIN_CONSOLE_USER_PHONE_NUMBER\"];\n
+    \           const phone = rawPhone != null ? String(rawPhone) : \"\";\n            if
+    (!phone) continue;\n\n            const existingUser = completedByPhone.get(phone);\n
+    \           if (!existingUser) continue;\n\n            const workerId = existingUser?.data?.[\"HCM_ADMIN_CONSOLE_USER_WORKER_ID\"];\n
+    \           if (!workerId) continue;\n\n            const hasWorkerFields = workerFieldKeys.some(key
+    => !!row?.[key]);\n            if (!hasWorkerFields) continue;\n\n            workerIdToSheetEntry[workerId]
+    = { row, existingUser };\n        }\n\n        const allWorkerIds = Object.keys(workerIdToSheetEntry);\n
+    \       if (!allWorkerIds.length) return;\n\n        const tenantId = resourceDetails?.tenantId;\n
+    \       const workerRequestInfo = withUserInfo(resourceDetails?.requestInfo, {
+    tenantId });\n\n        // Fetch current worker-registry records in batches to
+    get individualIds.\n        // Batching avoids sending thousands of IDs in a single
+    API call (timeout / 400).\n        const workerByIdMap = new Map<string, WorkerRegistryRecord>();\n
+    \       for (let i = 0; i < allWorkerIds.length; i += WORKER_BATCH_SIZE) {\n            const
+    idBatch = allWorkerIds.slice(i, i + WORKER_BATCH_SIZE);\n            try {\n                const
+    batchResult = await searchWorkersByIds(idBatch, tenantId, workerRequestInfo);\n
+    \               for (const worker of batchResult) {\n                    if (worker.id)
+    workerByIdMap.set(worker.id, worker);\n                }\n            } catch
+    (error: unknown) {\n                logger.error(`Failed to fetch worker registry
+    batch [${i}–${i + idBatch.length}] for completed users update — skipping this
+    batch:`, error);\n                continue;\n            }\n        }\n\n        //
+    Build WorkerData list directly from already-fetched registry records (avoids double
+    search\n        // inside createOrUpdateWorkers by supplying id so it goes through
+    the workersByIdList path,\n        // which still re-searches internally — acceptable
+    single extra call per batch).\n        const workerDataList: WorkerData[] = [];\n
+    \       for (const workerId of allWorkerIds) {\n            const { row, existingUser
+    } = workerIdToSheetEntry[workerId];\n            const existingWorker = workerByIdMap.get(workerId);\n
+    \           if (!existingWorker) continue;\n\n            const individualId =
+    existingWorker.individualIds?.[0];\n            if (!individualId) continue;\n\n
+    \           workerDataList.push({\n                name: row?.[\"HCM_ADMIN_CONSOLE_USER_NAME\"]
+    || existingUser?.data?.[\"HCM_ADMIN_CONSOLE_USER_NAME\"] || \"\",\n                payeePhoneNumber:
+    String(row?.[\"HCM_ADMIN_CONSOLE_USER_PAYEE_PHONE_NUMBER\"] || \"\"),\n                paymentProvider:
+    row?.[\"HCM_ADMIN_CONSOLE_USER_PAYMENT_PROVIDER\"] || \"\",\n                payeeName:
+    row?.[\"HCM_ADMIN_CONSOLE_USER_PAYEE_NAME\"] || \"\",\n                bankAccount:
+    String(row?.[\"HCM_ADMIN_CONSOLE_USER_BANK_ACCOUNT\"] || \"\"),\n                bankCode:
+    String(row?.[\"HCM_ADMIN_CONSOLE_USER_BANK_CODE\"] || \"\"),\n                beneficiaryCode:
+    String(row?.[\"HCM_ADMIN_CONSOLE_USER_BENEFICIARY_CODE\"]\n                    ||
+    row?.[getLocalizedName(\"HCM_ADMIN_CONSOLE_USER_BENEFICIARY_CODE\", localizationMap)]\n
+    \                   || \"\"),\n                id: workerId,\n                individualId,\n
+    \               tenantId,\n            });\n        }\n\n        if (!workerDataList.length)
+    return;\n\n        // Log warnings for workers with invalid payment fields (don't
+    block — let worker-registry be the hard gate)\n        workerDataList.forEach(wd
+    => {\n            const result = validatePaymentFields(wd);\n            if (!result.valid)
+    {\n                logger.warn(`Worker ${wd.individualId} has payment field issues:
+    ${result.errors.join('; ')}`);\n            }\n        });\n\n        // Call
+    createOrUpdateWorkers in batches to stay within API size limits.\n        for
+    (let i = 0; i < workerDataList.length; i += WORKER_BATCH_SIZE) {\n            const
+    batch = workerDataList.slice(i, i + WORKER_BATCH_SIZE);\n            try {\n                await
+    createOrUpdateWorkers(batch, workerRequestInfo);\n                logger.info(`Updated
+    worker registry for completed users batch [${i}–${i + batch.length}]`);\n            }
+    catch (error: unknown) {\n                const errMsg = error instanceof Error
+    ? error.message : String(error);\n                logger.error(`Failed to update
+    worker registry for completed users batch [${i}–${i + batch.length}]: ${errMsg}`);\n
+    \               // Best-effort: one batch failure does not abort remaining batches
+    or the overall upload\n            }\n        }\n    }\n\n    private static async
+    getCampaignDetails(resourceDetails: any): Promise<any> {\n        const response
+    = await searchProjectTypeCampaignService({\n            tenantId: resourceDetails.tenantId,\n
+    \           ids: [resourceDetails?.campaignId],\n        });\n        const campaign
+    = response?.CampaignDetails?.[0];\n        if (!campaign) throw new Error(\"Campaign
+    not found\");\n        return campaign;\n    }\n\n    private static async extractNewUsers(\n
+    \       userSheetData: any[],\n        mobileKey: string,\n        existingUsers:
+    any,\n        existingUserWithAnotherCampaigns: any,\n        campaignNumber:
+    string,\n        resourceDetails: any\n    ): Promise<any[]> {\n        const
+    userMap: any = Object.fromEntries(userSheetData.map((row: any) => [row?.[mobileKey],
+    row]).filter(([m]) => m));\n        const existingMap : any = {};\n        for(const
+    user of existingUsers){\n            existingMap[user?.data?.[\"HCM_ADMIN_CONSOLE_USER_PHONE_NUMBER\"]]
+    = user;\n        }\n        const existingMapWithAnotherCampaigns : any = {};\n
+    \       for(const user of existingUserWithAnotherCampaigns){\n            existingMapWithAnotherCampaigns[user?.data?.[\"HCM_ADMIN_CONSOLE_USER_PHONE_NUMBER\"]]
+    = user;\n        }\n\n        const newEntries = [];\n        for (const [mobile,
+    row ] of Object.entries(userMap) as [string, any]) {\n            if (existingMap?.[String(mobile)])
+    continue;\n            if(existingMapWithAnotherCampaigns?.[String(mobile)]){\n
+    \               const data = existingMapWithAnotherCampaigns?.[String(mobile)]?.data;\n
+    \               data[\"HCM_ADMIN_CONSOLE_BOUNDARY_CODE_MANDATORY\"] = row?.[\"HCM_ADMIN_CONSOLE_BOUNDARY_CODE_MANDATORY\"];\n
+    \               data[\"HCM_ADMIN_CONSOLE_USER_USAGE\"] = row?.[\"HCM_ADMIN_CONSOLE_USER_USAGE\"];\n
+    \               newEntries.push({\n                    campaignNumber,\n                    data:
+    existingMapWithAnotherCampaigns?.[String(mobile)]?.data,\n                    type:
+    resourceDetails?.type,\n                    uniqueIdentifier: String(mobile),\n
+    \                   uniqueIdAfterProcess: existingMapWithAnotherCampaigns?.[String(mobile)]?.uniqueIdAfterProcess,\n
+    \                   status: dataRowStatuses.completed\n                });\n            }\n
+    \           else{\n                newEntries.push({\n                    campaignNumber,\n
+    \                   data: row,\n                    type: resourceDetails?.type,\n
+    \                   uniqueIdentifier: String(mobile),\n                    uniqueIdAfterProcess:
+    null,\n                status: dataRowStatuses.pending\n                });\n
+    \           }\n        }\n        return newEntries;\n    }\n\n    private static
+    async persistInBatches(users: any[], topic: string, tenantId: string): Promise<void>
+    {\n        const BATCH_SIZE = config.user.persistBatchSize;\n        for (let
+    i = 0; i < users.length; i += BATCH_SIZE) {\n            const batch = users.slice(i,
+    i + BATCH_SIZE);\n            await produceModifiedMessages({ datas: batch },
+    topic, tenantId);\n        }\n    }\n    \n\n    static async createUserFromTableData(resourceDetails:
+    any): Promise<any> {\n        logger.info(\"Fetching campaign details...\");\n
+    \       const tenantId = resourceDetails.tenantId;\n        const response = await
+    searchProjectTypeCampaignService({\n            tenantId: tenantId,\n            ids:
+    [resourceDetails?.campaignId],\n        });\n\n        const campaign = response?.CampaignDetails?.[0];\n
+    \       if (!campaign) throw new Error(\"Campaign not found\");\n\n        const
+    campaignNumber = campaign?.campaignNumber;\n        const userUuid = campaign?.auditDetails?.createdBy;\n\n
+    \       const allCurrentUsers = await getRelatedDataWithCampaign(\"user\", campaignNumber,
+    resourceDetails?.tenantId);\n        const usersToCreate: any[] = (allCurrentUsers
+    || []).filter(\n            (user: any) =>\n                (user?.status ===
+    dataRowStatuses.pending || user?.status === dataRowStatuses.failed) &&\n                user?.data?.[campaignDataRowFields.status]
+    !== sheetDataRowStatuses.INVALID\n        );\n\n        logger.info(`${usersToCreate.length}
+    users to create (pre HRMS-idempotency check)`);\n        const requestInfo = resourceDetails?.requestInfo;\n
+    \       if (!requestInfo?.userInfo) {\n            throw new Error('RequestInfo
+    with userInfo is required in resourceDetails for user transformation');\n        }\n\n
+    \       // HRMS idempotency pre-check (mirror of userBatchHandler retry semantics):\n
+    \       // for each row we're about to attempt, search Individual service by phone.\n
+    \       // If HRMS already has the user, mark the row completed and skip HRMS
+    create.\n        // Detect phone-reused-for-different-user and treat HRMS as source
+    of truth.\n        const phonesToCheck = usersToCreate\n            .map((u: any)
+    => {\n                const raw = u?.data?.[\"HCM_ADMIN_CONSOLE_USER_PHONE_NUMBER\"];\n
+    \               return raw != null ? String(raw) : '';\n            })\n            .filter((p:
+    string) => !!p && p !== 'undefined');\n\n        const alreadyExistingMap = await
+    fetchExistingUsersByPhone(phonesToCheck, tenantId, requestInfo);\n\n        const
+    absorbedRecords: any[] = [];\n        const stillNeedCreate: any[] = [];\n        const
+    retryCandidateCount = usersToCreate.filter((u: any) => u?.status === dataRowStatuses.failed).length;\n
+    \       for (const u of usersToCreate) {\n            const phone = String(u?.data?.[\"HCM_ADMIN_CONSOLE_USER_PHONE_NUMBER\"]
+    ?? '');\n            const existing = phone ? alreadyExistingMap[phone] : undefined;\n
+    \           if (!existing) {\n                stillNeedCreate.push(u);\n                continue;\n
+    \           }\n            const wasRetry = u?.status === dataRowStatuses.failed;\n
+    \           const sheetName = normalizeNameForCompare(u?.data?.[userDataFields.name]);\n
+    \           const hrmsName = normalizeNameForCompare(existing.existingName);\n\n
+    \           u.status = dataRowStatuses.completed;\n            u.data = {\n                ...u.data,\n
+    \               [userCredentialFields.userServiceUuids]: existing.serviceUuid,\n
+    \           };\n            u.uniqueIdAfterProcess = existing.serviceUuid;\n\n
+    \           if (sheetName && hrmsName && sheetName !== hrmsName) {\n                const
+    reason = `${errorCodes.hrmsPhoneReusedDifferentUser}: phone exists in HRMS as
+    '${existing.existingName}' but sheet provided '${u?.data?.[userDataFields.name]
+    ?? ''}'. HRMS user kept as source of truth.`;\n                logger.warn(`Phone
+    ${phone} → ${reason}`);\n                u.data[campaignDataRowFields.errorDetails]
+    = reason;\n            } else {\n                logger.info(`Row for phone ${phone}
+    already in HRMS (serviceUuid ${existing.serviceUuid}) — marking completed without
+    create${wasRetry ? ' (retry=true)' : ''}`);\n            }\n            absorbedRecords.push(u);\n
+    \       }\n\n        logger.info(`HRMS pre-check (sync template path): absorbed
+    ${absorbedRecords.length}, ${stillNeedCreate.length} need HRMS create, ${retryCandidateCount}
+    of original input were retries of previously-failed rows`);\n\n        if (absorbedRecords.length
+    > 0) {\n            await this.persistInBatches(absorbedRecords, config.kafka.KAFKA_UPDATE_SHEET_DATA_TOPIC,
+    resourceDetails.tenantId);\n        }\n\n        if (stillNeedCreate.length ===
+    0) {\n            logger.info(\"All retry candidates resolved by HRMS pre-check;
+    nothing to send to HRMS\");\n            const earlyWait = 5000;\n            await
+    new Promise((res) => setTimeout(res, earlyWait));\n            return;\n        }\n\n
+    \       logger.info(`${stillNeedCreate.length} users to create via HRMS`);\n        const
+    userRowDatas = stillNeedCreate.map((u: any) => u?.data);\n\n        const transformConfig
+    = { ...transformConfigs?.[\"employeeHrms\"] };\n        transformConfig.metadata.tenantId
+    = tenantId;\n        transformConfig.metadata.hierarchy = resourceDetails.hierarchyType;\n\n
+    \       const transformer = new DataTransformer(transformConfig);\n\n        logger.info(\"Transforming
+    user data...\");\n        const transformedUsers = await transformer.transform(userRowDatas,
+    requestInfo);\n        logger.info(`${transformedUsers.length} users transformed`);\n\n
+    \       const mobileToCampaignMap = this.buildMobileNumberToCampaignUserMap(allCurrentUsers);\n
+    \       const BATCH_SIZE = config.user.creationBatchSize;\n        for (let i
+    = 0; i < transformedUsers.length; i += BATCH_SIZE) {\n            const batch
+    = transformedUsers.slice(i, i + BATCH_SIZE);\n            try {\n                const
+    { mobileToServiceMap, mobileToIndividualIdMap } = await this.createEmployeesAndGetServiceUuid(batch,
+    userUuid, resourceDetails);\n\n                const successfulUsers = [];\n                const
+    workerDataList: WorkerData[] = [];\n\n                for (const user of batch)
+    {\n                    const mobile = String(user?.user?.mobileNumber);\n                    const
+    serviceUuid = mobileToServiceMap[mobile];\n                    const individualId
+    = mobileToIndividualIdMap[mobile];\n                    const existing = mobileToCampaignMap[mobile];\n
+    \                   if (existing) {\n                        existing.status =
+    dataRowStatuses.completed;\n                        existing.data[\"UserService
+    Uuids\"] = serviceUuid;\n                        existing.data[\"UserName\"] =
+    encrypt(user?.user?.userName);\n                        existing.data[\"Password\"]
+    = encrypt(user?.user?.password);\n                        existing.uniqueIdAfterProcess
+    = serviceUuid;\n                        successfulUsers.push(existing);\n\n                        //
+    Collect worker data\n                        if (individualId) {\n                            workerDataList.push({\n
+    \                               name: existing.data[\"HCM_ADMIN_CONSOLE_USER_NAME\"]
+    || \"\",\n                                payeePhoneNumber: existing.data[\"HCM_ADMIN_CONSOLE_USER_PAYEE_PHONE_NUMBER\"]
+    || \"\",\n                                paymentProvider: existing.data[\"HCM_ADMIN_CONSOLE_USER_PAYMENT_PROVIDER\"]
+    || \"\",\n                                payeeName: existing.data[\"HCM_ADMIN_CONSOLE_USER_PAYEE_NAME\"]
+    || \"\",\n                                bankAccount: existing.data[\"HCM_ADMIN_CONSOLE_USER_BANK_ACCOUNT\"]
+    || \"\",\n                                bankCode: existing.data[\"HCM_ADMIN_CONSOLE_USER_BANK_CODE\"]
+    || \"\",\n                                beneficiaryCode: existing.data[\"HCM_ADMIN_CONSOLE_USER_BENEFICIARY_CODE\"]
+    || \"\",\n                                id: existing.data[\"HCM_ADMIN_CONSOLE_USER_WORKER_ID\"]
+    || \"\",\n                                individualId,\n                                tenantId:
+    resourceDetails.tenantId,\n                            });\n                        }\n
+    \                   }\n                }\n\n                logger.info(`Successfully
+    created ${successfulUsers.length} users`);\n\n                // Log warnings
+    for workers with invalid payment fields (don't block — let worker-registry be
+    the hard gate)\n                workerDataList.forEach(wd => {\n                    const
+    result = validatePaymentFields(wd);\n                    if (!result.valid) {\n
+    \                       logger.warn(`Worker ${wd.individualId} has payment field
+    issues: ${result.errors.join('; ')}`);\n                    }\n                });\n\n
+    \               // Create/update workers in worker registry BEFORE persist to
+    capture worker IDs\n                if (workerDataList.length > 0) {\n                    //
+    Build individualId → campaignRecords map (multiple phones can map to same individualId)\n
+    \                   const individualIdToRecords = new Map<string, CampaignRecord[]>();\n
+    \                   for (const [phone, indId] of Object.entries(mobileToIndividualIdMap))
+    {\n                        const record = mobileToCampaignMap[phone] as CampaignRecord
+    | undefined;\n                        if (record) {\n                            const
+    list = individualIdToRecords.get(indId) || [];\n                            list.push(record);\n
+    \                           individualIdToRecords.set(indId, list);\n                        }\n
+    \                   }\n\n                    try {\n                        const
+    workerRequestInfo = withUserInfo(resourceDetails?.requestInfo, { tenantId });\n
+    \                       const { individualIdToWorkerIdMap, errors } = await createOrUpdateWorkers(workerDataList,
+    workerRequestInfo);\n                        logger.info(`Worker registry integration
+    completed for ${workerDataList.length} workers`);\n\n                        //
+    Store only worker IDs back in campaign data — payee fields are fetched fresh\n
+    \                       // from worker registry at credential sheet generation
+    time to avoid storing\n                        // potentially encrypted values
+    that would corrupt subsequent updates.\n                        for (const workerData
+    of workerDataList) {\n                            const workerId = individualIdToWorkerIdMap.get(workerData.individualId);\n
+    \                           if (workerId) {\n                                const
+    records = individualIdToRecords.get(workerData.individualId) || [];\n                                for
+    (const record of records) {\n                                    record.data[\"HCM_ADMIN_CONSOLE_USER_WORKER_ID\"]
+    = workerId;\n                                }\n                            }\n
+    \                       }\n\n                        // Mark rows as failed for
+    workers that didn't get an ID back (partial failure)\n                        if
+    (errors.length > 0) {\n                            const errMsg = errors.join(\";
+    \");\n                            logger.error(\"Worker registry integration had
+    errors:\", errMsg);\n                            const processedIds = new Set<string>();\n
+    \                           for (const w of workerDataList) {\n                                if
+    (processedIds.has(w.individualId)) continue;\n                                processedIds.add(w.individualId);\n
+    \                               if (!individualIdToWorkerIdMap.has(w.individualId))
+    {\n                                    const records = individualIdToRecords.get(w.individualId)
+    || [];\n                                    for (const record of records) {\n
+    \                                       record.status = dataRowStatuses.failed;\n
+    \                                       record.data[campaignDataRowFields.status]
+    = sheetDataRowStatuses.FAILED;\n                                        record.data[campaignDataRowFields.errorDetails]
+    = errMsg;\n                                    }\n                                }\n
+    \                           }\n                        }\n                    }
+    catch (workerError: unknown) {\n                        const errMsg = workerError
+    instanceof Error ? workerError.message : String(workerError);\n                        logger.error(\"Worker
+    registry integration failed:\", errMsg);\n                        const processedIds
+    = new Set<string>();\n                        for (const w of workerDataList)
+    {\n                            if (processedIds.has(w.individualId)) continue;\n
+    \                           processedIds.add(w.individualId);\n                            const
+    records = individualIdToRecords.get(w.individualId) || [];\n                            for
+    (const record of records) {\n                                record.status = dataRowStatuses.failed;\n
+    \                               record.data[campaignDataRowFields.status] = sheetDataRowStatuses.FAILED;\n
+    \                               record.data[campaignDataRowFields.errorDetails]
+    = errMsg;\n                            }\n                        }\n                    }\n
+    \               }\n\n                await this.persistInBatches(successfulUsers,
+    config.kafka.KAFKA_UPDATE_SHEET_DATA_TOPIC, resourceDetails.tenantId);\n            }
+    catch (err) {\n                // Non-blocking: a partial HRMS batch failure must
+    not abort the rest of the create loop\n                // and must not propagate
+    up to fail the campaign. Mark this batch's rows failed (with\n                //
+    error history chained) and continue to the next batch — retries can reconcile
+    later.\n                const errMsg = err instanceof Error ? err.message : String(err);\n
+    \               logger.error(`User batch creation failed (non-blocking): ${errMsg}`);\n
+    \               await this.handleBatchFailure(batch, stillNeedCreate, resourceDetails.tenantId,
+    errMsg);\n            }\n        }\n        const waitTime = Math.max(5000, transformedUsers.length
+    * 8);\n        logger.info(`Waiting for ${waitTime} ms for persistence of created
+    users...`);\n        await new Promise((res) => setTimeout(res, waitTime));\n
+    \   }\n\n    private static buildMobileNumberToCampaignUserMap(users: any[]) {\n
+    \       const map: Record<string, any> = {};\n        for (const user of users)
+    {\n            const mobile = String(user?.data?.[\"HCM_ADMIN_CONSOLE_USER_PHONE_NUMBER\"]);\n
+    \           map[mobile] = user;\n        }\n        return map;\n    }\n\n\n    private
+    static async handleBatchFailure(batch: any[], usersToCreate: any[], tenantId:
+    string, errMsg?: string) {\n        const phoneKey = \"HCM_ADMIN_CONSOLE_USER_PHONE_NUMBER\";\n
+    \       const batchMobileSet = new Set(batch.map((u: any) => String(u?.user?.mobileNumber)));\n
+    \       const failedUsers = usersToCreate.filter((u: any) => batchMobileSet.has(String(u?.data?.[phoneKey])));\n
+    \       failedUsers.forEach(u => {\n            u.status = dataRowStatuses.failed;\n
+    \           u.data[\"#status#\"] = sheetDataRowStatuses.FAILED;\n            if
+    (errMsg) u.data[\"#errorDetails#\"] = errMsg;\n        });\n        logger.warn(`${failedUsers.length}
+    users failed in batch`);\n        await this.persistInBatches(failedUsers, config.kafka.KAFKA_UPDATE_SHEET_DATA_TOPIC,
+    tenantId);\n    }\n\n\n\n    static async createEmployeesAndGetServiceUuid(users:
+    any[], userUuid: string, resourceDetails?: any): Promise<{ mobileToServiceMap:
+    Record<string, string>; mobileToIndividualIdMap: Record<string, string> }> {\n
+    \       const url = config.host.hrmsHost + config.paths.hrmsEmployeeCreate;\n
+    \       const RequestInfo = resourceDetails?.requestInfo;\n        const requestBody
+    = {\n            RequestInfo,\n            Employees: users,\n        };\n\n        try
+    {\n            const response = await httpRequest(url, requestBody);\n            const
+    mobileToServiceMap: Record<string, string> = {};\n            const mobileToIndividualIdMap:
+    Record<string, string> = {};\n            for (const employee of response?.Employees)
+    {\n                const mobile = String(employee?.user?.mobileNumber);\n                mobileToServiceMap[mobile]
+    = employee?.user?.userServiceUuid;\n                if (employee?.user?.uuid)
+    {\n                    mobileToIndividualIdMap[mobile] = employee?.user?.uuid;\n
+    \               }\n            }\n            return { mobileToServiceMap, mobileToIndividualIdMap
+    };\n        } catch (error: any) {\n            console.error(\"Employee creation
+    API failed:\", error);\n            throw new Error(error);\n        }\n    }\n\n}\n"
+kind: ConfigMap
+metadata:
+  creationTimestamp: null
+  name: project-factory-lab-patch
+  namespace: egov

@@ -1,0 +1,1 @@
+{"runtime":{"Data.gender.keyword":{"type":"keyword","script":{"source":"if (doc[\"Data.additionalDetails.gender.keyword\"].size() > 0) { emit(doc[\"Data.additionalDetails.gender.keyword\"].value); }"}}}}

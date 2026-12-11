@@ -1,0 +1,2 @@
+{"description":"Lab mitigation 11 Dec 2026: dashboard-analytics LineChartResponseHandler divides by Data.targetPerDay. A value of 0 with a positive target fills its heap. Set the minimum to 1.",
+ "processors":[{"script":{"lang":"painless","ignore_failure":true,"source":"if (ctx.Data != null && ctx.Data.targetPerDay != null && ctx.Data.overallTarget != null && ((Number)ctx.Data.targetPerDay).doubleValue() <= 0 && ((Number)ctx.Data.overallTarget).doubleValue() > 0) { ctx.Data.targetPerDay = 1; }"}}]}

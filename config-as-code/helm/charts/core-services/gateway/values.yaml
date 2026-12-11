@@ -118,9 +118,9 @@ env: |
         key: egov-state-level-tenant-id
         name: egov-config    
   - name: SPRING_DATA_REDIS_DEFAULT_REPLENISHRATE
-    value: "10"
+    value: {{ index .Values "redis-replenish-rate" | default "10" | quote }}
   - name: SPRING_DATA_REDIS_DEFAULT_BURSTCAPACITY
-    value: "10"
+    value: {{ index .Values "redis-burst-capacity" | default "10" | quote }}
   - name: SPRING_ROUTES_FILEPATH
     value: "file:/etc/zuul/routes.properties"   
   {{- if index .Values "home-isolation-chatbot-router-enabled" }}

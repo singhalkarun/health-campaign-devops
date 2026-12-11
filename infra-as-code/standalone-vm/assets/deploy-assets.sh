@@ -38,6 +38,8 @@ for js in "$WORK"/*.js; do
     "s#if \(key === \"STATE_LEVEL_TENANT_ID\"\) \{#if (key === \"LOCALE_REGION\") {\n      return \"${REGION}\";\n    } else if (key === \"STATE_LEVEL_TENANT_ID\") {#" "$js"
 done
 
+# Lab workaround for the console build master-a5c7a91 (see hcm-setup.md #56).
+cp "$(dirname "$0")/labConsoleFixes.js" "$WORK/"
 kubectl -n "$NS" create configmap hcm-assets --from-file="$WORK" --dry-run=client -o yaml | kubectl apply -f -
 
 kubectl apply -f - <<YAML
