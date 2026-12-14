@@ -1,0 +1,39 @@
+# Android (redroid) screen in a browser: https://hcm-lab.digit.org/android/
+# ws-scrcpy runs as a docker container on the VM host (port 8000), outside the cluster.
+# Basic auth: secret egov/android-screen-auth (password file on the VM, not in git).
+apiVersion: v1
+kind: Service
+metadata: {name: android-screen, namespace: egov}
+spec:
+  ports: [{name: http, port: 8000, targetPort: 8000}]
+---
+apiVersion: v1
+kind: Endpoints
+metadata: {name: android-screen, namespace: egov}
+subsets:
+  - addresses: [{ip: 192.168.49.1}]
+    ports: [{name: http, port: 8000}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: android-screen
+  namespace: egov
+  annotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
+    nginx.ingress.kubernetes.io/auth-type: basic
+    nginx.ingress.kubernetes.io/auth-secret: android-screen-auth
+    nginx.ingress.kubernetes.io/auth-realm: "HCM lab Android"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  tls: [{hosts: [hcm-lab.digit.org], secretName: hcm-lab.digit.org-tls-certs}]
+  rules:
+    - host: hcm-lab.digit.org
+      http:
+        paths:
+          - path: /android(/|$)(.*)
+            pathType: ImplementationSpecific
+            backend: {service: {name: android-screen, port: {number: 8000}}}

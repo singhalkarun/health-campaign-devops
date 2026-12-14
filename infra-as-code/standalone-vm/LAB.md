@@ -18,6 +18,7 @@ No secrets are in this branch. The file `hcm-standalone-vm-secrets.yaml` and all
 | `infra-as-code/standalone-vm/scripts/redeploy-domain.sh` | Deploys again all items that contain the domain. |
 | `infra-as-code/standalone-vm/scripts/load-localization.py` | Also loads the base label modules `hcm-base-<module>-<type>` for five more campaign types. |
 | `infra-as-code/standalone-vm/assets/labConsoleFixes.js` | Correction for the console build `master-a5c7a91`. `deploy-assets.sh` copies it into the `hcm-assets` ConfigMap. |
+| `infra-as-code/standalone-vm/android-redroid/` | Android device in a container, which runs the field worker app. See its [README](android-redroid/README.md). |
 | `infra-as-code/standalone-vm/lab-tests/` | Scripts that send test records through the API and read the dashboard charts. They are not maintained. |
 
 ## Paths on the VM
@@ -29,6 +30,7 @@ The scripts use the paths of the VM. They do not use the paths of this repositor
 | `infra-as-code/standalone-vm/scripts/*.sh`, `*.py` | `~/standalone-vm/` |
 | `infra-as-code/standalone-vm/scripts/extra-secrets.sh` and `manifests/` | `~/standalone-vm/manifests/` |
 | `infra-as-code/standalone-vm/assets/` | `~/standalone-vm/assets/` |
+| `infra-as-code/standalone-vm/android-redroid/` | Android device in a container, which runs the field worker app. See its [README](android-redroid/README.md). |
 | `infra-as-code/standalone-vm/lab-tests/` | `~/hcmtest/` |
 | `config-as-code/` | `~/health-campaign-devops/config-as-code/` |
 
@@ -44,6 +46,7 @@ The VM script `~/standalone-vm/transform_seed.py` is an older copy of `scripts/r
 | `project-factory-lab-patch-configmap.yaml` | Puts the corrected `user-processClass.ts` into project-factory. The source is in `project-factory-lab-patch/`. | yes |
 | `health-project-alias-ingress.yaml` | Sends `/health-project/...` to `/project/...`. The mobile app uses the first path. | yes |
 | `console-no-slash-redirect-ingress.yaml` | Sends `/console` to `/console/employee`. | yes |
+| `android-screen-ingress.yaml` | Publishes the screen of the Android device at `/android/` with basic authentication. | no |
 | `es-pipeline-lab-target-per-day-min.json` | Elasticsearch ingest pipeline. It keeps `targetPerDay` at 1 or more. A value of 0 causes an infinite loop in the line charts of `dashboard-analytics`. | no |
 | `es-runtime-field-gender.json` | Runtime field `Data.gender.keyword` for the index `demo-project-task-index-v1`. The gender chart reads this field. | no |
 
