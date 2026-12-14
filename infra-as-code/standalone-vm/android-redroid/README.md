@@ -46,11 +46,15 @@ The HCM field worker app runs in this Android device. You operate the device in 
 3. Install it:
    ```bash
    docker cp ~/redroid/apk/hcm-lab.apk ws-scrcpy:/tmp/hcm-lab.apk
-   docker exec ws-scrcpy adb -s emulator-5554 install -r /tmp/hcm-lab.apk
+   docker exec ws-scrcpy adb -s emulator-5554 uninstall com.digit.hcm
+   docker exec ws-scrcpy adb -s emulator-5554 install /tmp/hcm-lab.apk
    ```
+
+Each build has a different signing key, thus you must remove the old app first. This also removes the login and the local data of the app.
 
 ## Limits
 
 - The device has no camera and no Google Play services. QR scans and push notifications do not work.
 - The GPS position is a fixed test position.
+- The network of the device is Ethernet, not Wi-Fi. The app accepts Ethernet as an internet connection only from the build of 14 Dec 2026.
 - The AWS firewall does not let ports 8000 and 5555 through from the internet. Do not open them.
