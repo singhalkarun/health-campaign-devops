@@ -12,6 +12,7 @@ The HCM field worker app runs in this Android device. You operate the device in 
 | Part | Function |
 |---|---|
 | Kernel module `binder_linux` | Android needs it. The files `/etc/modules-load.d/redroid.conf` and `/etc/modprobe.d/redroid.conf` load it at each start. |
+| File `/etc/modules-load.d/hcm-kube-netfilter.conf` | Loads the network modules for the cluster at each start, before Docker starts. Refer to [hcm-kube-netfilter.conf](hcm-kube-netfilter.conf). |
 | Container `redroid` | Image `redroid/redroid:13.0.0-latest`. Its data is in `~/redroid/data`. The adb port 5555 is open only on localhost. |
 | Container `ws-scrcpy` | Shows the screen in a browser on port 8000. The image comes from [Dockerfile](Dockerfile). |
 | `android-screen-ingress.yaml` (in `extra-manifests`) | Publishes port 8000 at `/android/` with basic authentication. |
@@ -25,19 +26,26 @@ The HCM field worker app runs in this Android device. You operate the device in 
    echo binder_linux | sudo tee /etc/modules-load.d/redroid.conf
    echo "options binder_linux devices=binder,hwbinder,vndbinder" | sudo tee /etc/modprobe.d/redroid.conf
    ```
-2. Start Android:
+2. Load the network modules for the cluster. **Do this step before you start Android.**
+   ```bash
+   sudo install -m 644 hcm-kube-netfilter.conf /etc/modules-load.d/hcm-kube-netfilter.conf
+   sudo systemctl restart systemd-modules-load
+   ```
+   When Android starts, it clears the kernel setting `kernel.modprobe` of the VM. The kernel then cannot load modules on demand.
+   Without this file, `kube-proxy` fails at the next start of the VM, and the HCM site does not open (this occurred on 15 Dec 2026).
+3. Start Android:
    ```bash
    docker run -d --name redroid --restart unless-stopped --privileged -v ~/redroid/data:/data \
      -p 127.0.0.1:5555:5555 redroid/redroid:13.0.0-latest \
      androidboot.redroid_width=720 androidboot.redroid_height=1280 androidboot.redroid_dpi=320 androidboot.redroid_gpu_mode=guest
    ```
-3. Build and start the screen viewer:
+4. Build and start the screen viewer:
    ```bash
    docker build -t lab/ws-scrcpy:1 ~/redroid/ws-scrcpy
    docker run -d --name ws-scrcpy --restart unless-stopped --network host lab/ws-scrcpy:1 sh -c "adb start-server; exec node index.js"
    ```
-4. Create the password secret `egov/android-screen-auth` with `htpasswd`. Then apply `android-screen-ingress.yaml`.
-5. Run `setup-device.sh`.
+5. Create the password secret `egov/android-screen-auth` with `htpasswd`. Then apply `android-screen-ingress.yaml`.
+6. Run `setup-device.sh`.
 
 ## Procedure to install a new APK
 
