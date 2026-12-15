@@ -721,6 +721,21 @@ dashboard-analytics:
   #    Data.gender.keyword, but transformer HDDF-1277-8d30a8e writes the gender only in
   #    additionalDetails. Mapping body: ~/hcmtest/es-runtime-field-gender-2026-12-11.json
   initContainers:
+    # 15 Dec 2026: wait for mdms-v2 before the service starts. The mdms-v2 Service answers only when its pod is ready.
+    # Without this, the service fails at boot and stays dead until the liveness probe restarts it (about 5 minutes lost).
+    extraInitContainers: |
+      - name: wait-for-mdms
+        image: curlimages/curl:8.11.1
+        imagePullPolicy: IfNotPresent
+        command:
+          - sh
+          - -c
+          - |
+            until curl -fsS -m 5 -o /dev/null http://mdms-v2:8080/mdms-v2/health; do echo "waiting for mdms-v2"; sleep 5; done
+            echo "mdms-v2 is ready"
+        resources:
+          requests: {cpu: 10m, memory: 16Mi}
+          limits: {cpu: 100m, memory: 64Mi}
     gitSync:
       repo: "https://github.com/egovernments/health-campaign-config"      ##### Change repo url with Your fork Repo url
       branch: "HCM-v2.1-DEMO"                                    ##### Change repo branch with Your fork Repo branch
