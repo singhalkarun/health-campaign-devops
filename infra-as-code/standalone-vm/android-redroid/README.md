@@ -13,7 +13,7 @@ The HCM field worker app runs in this Android device. You operate the device in 
 |---|---|
 | Kernel module `binder_linux` | Android needs it. The files `/etc/modules-load.d/redroid.conf` and `/etc/modprobe.d/redroid.conf` load it at each start. |
 | File `/etc/modules-load.d/hcm-kube-netfilter.conf` | Loads the network modules for the cluster at each start, before Docker starts. Refer to [hcm-kube-netfilter.conf](hcm-kube-netfilter.conf). |
-| Container `redroid` | Image `redroid/redroid:13.0.0-latest`. Its data is in `~/redroid/data`. The adb port 5555 is open only on localhost. |
+| Container `redroid` | Image `redroid/redroid:13.0.0-latest`. Its data is in `~/redroid/data`. [run-redroid.sh](run-redroid.sh) creates it with a changed `init.rc`. The adb port 5555 is open only on localhost. |
 | Container `ws-scrcpy` | Shows the screen in a browser on port 8000. The image comes from [Dockerfile](Dockerfile). |
 | `android-screen-ingress.yaml` (in `extra-manifests`) | Publishes port 8000 at `/android/` with basic authentication. |
 | [setup-device.sh](setup-device.sh) | Sets a test GPS position (Chibuto, Mozambique) and keeps the screen on. Cron runs it at each start of the VM. |
@@ -31,14 +31,15 @@ The HCM field worker app runs in this Android device. You operate the device in 
    sudo install -m 644 hcm-kube-netfilter.conf /etc/modules-load.d/hcm-kube-netfilter.conf
    sudo systemctl restart systemd-modules-load
    ```
-   When Android starts, it clears the kernel setting `kernel.modprobe` of the VM. The kernel then cannot load modules on demand.
-   Without this file, `kube-proxy` fails at the next start of the VM, and the HCM site does not open (this occurred on 15 Dec 2026).
-3. Start Android:
+   This list is a second protection. Step 3 removes the cause.
+3. Start Android with [run-redroid.sh](run-redroid.sh). **Do not start the image with a plain `docker run`.**
    ```bash
-   docker run -d --name redroid --restart unless-stopped --privileged -v ~/redroid/data:/data \
-     -p 127.0.0.1:5555:5555 redroid/redroid:13.0.0-latest \
-     androidboot.redroid_width=720 androidboot.redroid_height=1280 androidboot.redroid_dpi=320 androidboot.redroid_gpu_mode=guest
+   cp run-redroid.sh ~/redroid/ && ~/redroid/run-redroid.sh
    ```
+   The `init.rc` file of Android clears the kernel setting `kernel.modprobe` of the VM. The kernel then cannot load modules on demand.
+   On 15 Dec 2026, `kube-proxy` failed for this reason and the HCM site did not open.
+   The script makes a copy of `init.rc` without that line and mounts it in the container.
+   Check: `cat /proc/sys/kernel/modprobe` shows `/sbin/modprobe`.
 4. Build and start the screen viewer:
    ```bash
    docker build -t lab/ws-scrcpy:1 ~/redroid/ws-scrcpy
